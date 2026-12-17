@@ -17,6 +17,7 @@ from codie_as_a_service.api.client import CaaSClient
 from synapse.adapters.rabbitmq import RabbitMQPublisher, RabbitMQSubscriber
 
 from codie_as_a_service.adapters.llm.anthropic_adapter import AnthropicAPIAdapter
+from codie_as_a_service.adapters.llm.subq_adapter import SubQAdapter
 from codie_as_a_service.adapters.llm.claude_cli_adapter import ClaudeCliAdapter
 from codie_as_a_service.adapters.llm.local_llm_adapter import LocalLLMAdapter
 from codie_as_a_service.adapters.prompts.file_adapter import FilePromptAdapter
@@ -86,6 +87,8 @@ def get_llm_mock(llm_adapter) -> MagicMock:
         return llm_adapter._run_claude
     if isinstance(llm_adapter, AnthropicAPIAdapter):
         return llm_adapter._create_message
+    if isinstance(llm_adapter, SubQAdapter):
+        return llm_adapter._create_completion
     return llm_adapter._generate
 
 
@@ -294,12 +297,22 @@ def create_anthropic_adapter():
     return adapter
 
 
+def create_subq_adapter():
+    """Create SubQAdapter with mocked _create_completion method."""
+    with patch("codie_as_a_service.adapters.llm.subq_adapter.openai"):
+        adapter = SubQAdapter(api_key="test-key")
+
+    adapter._create_completion = MagicMock(return_value="I'm ready to help you.")
+    return adapter
+
+
 @pytest.fixture(
     scope="function",
     params=[
         pytest.param("local", id="local"),
         pytest.param("claude_cli", id="claude_cli"),
         pytest.param("anthropic", id="anthropic"),
+        pytest.param("subq", id="subq"),
     ],
 )
 def llm_adapter_type(request):
@@ -319,6 +332,8 @@ def llm_adapter(llm_adapter_type):
         return create_claude_cli_adapter()
     elif llm_adapter_type == "anthropic":
         return create_anthropic_adapter()
+    elif llm_adapter_type == "subq":
+        return create_subq_adapter()
     else:
         raise ValueError(f"Unknown LLM adapter type: {llm_adapter_type}")
 

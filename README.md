@@ -80,7 +80,9 @@ STORAGE_DIR=./data/agents \
 |----------|---------|-------------|
 | `STORAGE_DIR` | `./data/agents` | Agent memory root directory |
 | `STORAGE_PATH_TEMPLATE` | `agents/{agent_id}` | Path template within storage dir |
-| `LLM_ADAPTER` | `claude_cli` | `claude_cli` or `local` |
+| `LLM_ADAPTER` | `claude_cli` | `claude_cli`, `local`, `anthropic` or `subq` (`anthropic`/`subq`: HTTP server only) |
+| `SUBQ_API_KEY` | — | SubQ API key (required when `subq`) |
+| `SUBQ_MODEL` | `subq-savant-latest` | SubQ Savant model (when `subq`) |
 | `MODEL_NAME` | — | HuggingFace model ID (required when `local`) |
 | `DEVICE` | `mps` | `mps`, `cuda`, or `cpu` (when `local`) |
 | `PROMPTS_DIR` | `./prompts` | Directory containing prompt files |

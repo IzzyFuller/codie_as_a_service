@@ -10,7 +10,6 @@ requires-python = ">=3.13,<3.14"
 dependencies = [
     "transformers (>=5.0.0)",
     "mlx-lm (>=0.30.0)",
-
     "google-cloud-firestore (>=2.22.0,<3.0.0)",
     "google-cloud-pubsub (>=2.26.0,<3.0.0)",
     "pydantic (>=2.12.5,<3.0.0)",
@@ -22,6 +21,7 @@ dependencies = [
     "outlines (>=0.2.0)",
     "mcp (>=1.0.0)",
     "anthropic (>=0.52.0)",
+    "openai>=1.0.0",
 ]
 
 

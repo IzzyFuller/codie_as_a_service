@@ -168,6 +168,13 @@ def main() -> None:
         api_key = os.environ["ANTHROPIC_API_KEY"]
         model = os.environ.get("ANTHROPIC_MODEL", "claude-sonnet-4-20250514")
         llm_adapter: LLMProtocol = AnthropicAPIAdapter(api_key=api_key, model=model)
+    elif llm_adapter_type == "subq":
+        from codie_as_a_service.adapters.llm.subq_adapter import SubQAdapter
+
+        llm_adapter = SubQAdapter(
+            api_key=os.environ["SUBQ_API_KEY"],
+            model=os.environ.get("SUBQ_MODEL", "subq-savant-latest"),
+        )
     elif llm_adapter_type == "claude_cli":
         llm_adapter = ClaudeCliAdapter()
     else:

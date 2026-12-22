@@ -54,9 +54,7 @@ dmypy.json
 .DS_Store
 
 # Environment variables
-.env
-.env.local
-.env.*
+.env*
 demo/demo.env
 
 # Logs
@@ -76,4 +74,3 @@ data/
 
 # Local model weights
 mlx_model/
-.env.save

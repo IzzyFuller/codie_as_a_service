@@ -2,6 +2,7 @@
 
 import logging
 import uuid
+from typing import Any
 
 from codie_as_a_service.core.phase_models import SessionContext
 from codie_as_a_service.core.protocols import Phase
@@ -36,11 +37,14 @@ class ReActOrchestrator:
         agent_id: str,
         instruction: str,
         session_id: str | None = None,
+        output_format: dict[str, Any] | None = None,
     ) -> SessionContext:
         """
         Run the full orchestration loop.
 
         Returns the final SessionContext after all phases complete.
+        When output_format (a JSON Schema) is given, the FORMAT post-phase
+        writes conforming JSON to context.output.
         """
         session_id = session_id or str(uuid.uuid4())
         identity = self._memory.get_identity_context(agent_id=agent_id)
@@ -55,6 +59,7 @@ class ReActOrchestrator:
                 f"Context Anchors: {identity.context_anchors or ''}\n"
                 f"Current Session: {identity.current_session or ''}"
             ),
+            output_format=output_format,
         )
 
         for iteration in range(self._max_outer_iterations):

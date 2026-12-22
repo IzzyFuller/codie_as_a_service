@@ -372,7 +372,7 @@ def agent_app(
 
     tools = get_memory_tool_definitions()
     phases, post_phases = build_orchestrator_phases(
-        phase_names=["hydrate", "process"],
+        phase_names=["hydrate", "process", "format"],
         prompt_adapter=file_prompt_adapter,
         tools=tools,
         llm=pubsub_llm_adapter,
@@ -439,6 +439,9 @@ def file_prompt_adapter():
             "You are a processing agent. Execute the instruction using available tools. "
             "Return your response as plain text."
         ),
+        "orchestrator_format.txt": (
+            "You are a formatting agent. Format the response into the output schema."
+        ),
     }
 
     # Write test prompt files
@@ -463,13 +466,14 @@ def file_prompt_adapter():
 def orchestrator(memory_service, llm_adapter, file_prompt_adapter):
     """Build a process-only orchestrator for HTTP E2E tests.
 
-    Uses only PROCESS phase (1 LLM call) + SYNTHESIZE post-phase.
+    Uses only PROCESS phase (1 LLM call) + FORMAT and SYNTHESIZE post-phases.
+    FORMAT adds a second LLM call only when the request has output_format.
     Most tests only need to verify the HTTP flow, response shape,
     and persistence — not multi-phase pipeline behavior.
     """
     tools = get_memory_tool_definitions()
     phases, post_phases = build_orchestrator_phases(
-        phase_names=["process"],
+        phase_names=["process", "format"],
         prompt_adapter=file_prompt_adapter,
         tools=tools,
         llm=llm_adapter,

@@ -174,6 +174,71 @@ class TestE2EHTTPChat:
 
         assert result.response == "You're on PROJECT_ALPHA."
 
+    def test_structured_output_returns_schema_conforming_json_string(
+        self, caas_client, memory_service, llm_adapter
+    ):
+        """
+        Given: Client sends request with output_format JSON schema
+        When: Agent processes the request (PROCESS, then FORMAT)
+        Then: raw_data["output"] is a JSON string conforming to the schema,
+              and the plain-text response is still present
+        """
+        agent_id, session_id = setup_agent_memory(memory_service)
+
+        output_schema = {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string"},
+                "email": {"type": "string"},
+            },
+            "required": ["name", "email"],
+        }
+
+        get_llm_mock(llm_adapter).side_effect = [
+            "John's email is john@example.com.",
+            json.dumps({"name": "John", "email": "john@example.com"}),
+        ]
+
+        result = next(
+            caas_client.stream(
+                agent_id=agent_id,
+                session_id=session_id,
+                message="Extract contact: John (john@example.com)",
+                output_format=output_schema,
+            )
+        )
+
+        assert json.loads(result.raw_data["output"]) == {
+            "name": "John",
+            "email": "john@example.com",
+        }
+        assert result.response == "John's email is john@example.com."
+
+    def test_structured_output_that_is_not_json_raises_caas_error(
+        self, caas_client, memory_service, llm_adapter
+    ):
+        """
+        Given: Client sends request with output_format JSON schema
+        When: FORMAT returns text that is not JSON
+        Then: CaaSError is raised
+        """
+        agent_id, session_id = setup_agent_memory(memory_service)
+
+        get_llm_mock(llm_adapter).side_effect = [
+            "John's email is john@example.com.",
+            "```json\n{}\n```",
+        ]
+
+        with pytest.raises(CaaSError):
+            next(
+                caas_client.stream(
+                    agent_id=agent_id,
+                    session_id=session_id,
+                    message="Extract contact",
+                    output_format={"type": "object"},
+                )
+            )
+
     def test_response_contains_session_context_fields(
         self, caas_client, memory_service, llm_adapter
     ):

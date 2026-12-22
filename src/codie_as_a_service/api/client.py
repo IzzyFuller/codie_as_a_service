@@ -130,6 +130,7 @@ class CaaSClient:
         agent_id: str,
         message: str,
         session_id: str | None = None,
+        output_format: dict[str, Any] | None = None,
     ) -> Generator[ChatResponse, None, None]:
         """Send a chat message via HTTP and yield responses as they arrive.
 
@@ -137,6 +138,8 @@ class CaaSClient:
             agent_id: Agent identifier for memory isolation.
             message: User message to the agent.
             session_id: Optional session ID (None = server generates one).
+            output_format: Optional JSON Schema; the response's raw_data["output"]
+                is then a JSON string conforming to it.
 
         Yields:
             ChatResponse per response event.
@@ -148,6 +151,7 @@ class CaaSClient:
             agent_id=agent_id,
             session_id=session_id,
             message=message,
+            output_format=output_format,
         )
 
         payload = request.model_dump(exclude_none=True)
@@ -169,6 +173,7 @@ class CaaSClient:
         agent_id: str,
         message: str,
         session_id: str | None = None,
+        output_format: dict[str, Any] | None = None,
         timeout: float = 10.0,
     ) -> ChatResponse:
         """Send a message via pubsub and wait for the response.
@@ -177,6 +182,8 @@ class CaaSClient:
             agent_id: Agent identifier for memory isolation.
             message: User message to the agent.
             session_id: Optional session ID (None = server generates one).
+            output_format: Optional JSON Schema; the response's raw_data["output"]
+                is then a JSON string conforming to it.
             timeout: Seconds to wait for response (default: 10).
 
         Returns:
@@ -189,6 +196,7 @@ class CaaSClient:
             agent_id=agent_id,
             session_id=session_id,
             message=message,
+            output_format=output_format,
         )
 
         # Declare agent-specific response queue

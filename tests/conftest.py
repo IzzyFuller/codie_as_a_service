@@ -106,6 +106,25 @@ def _port_is_reachable(host: str, port: int) -> bool:
         return False
 
 
+def _wait_for_rabbitmq(host: str, port: int, timeout: float = 60.0) -> None:
+    """Block until the broker completes an AMQP handshake.
+
+    An open port is not enough: Docker accepts connections on a published port
+    before the broker inside the container is listening.
+    """
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            pika.BlockingConnection(
+                pika.ConnectionParameters(host=host, port=port)
+            ).close()
+            return
+        except (pika.exceptions.AMQPError, OSError):
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.5)
+
+
 @pytest.fixture(scope="session")
 def rabbitmq_broker():
     """Start RabbitMQ Docker container, or reuse existing service on port."""
@@ -127,8 +146,8 @@ def rabbitmq_broker():
             check=True,
             capture_output=True,
         )
-        time.sleep(10)
         started_container = True
+        _wait_for_rabbitmq("localhost", RABBITMQ_PORT)
 
     yield
 

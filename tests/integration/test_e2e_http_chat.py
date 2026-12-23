@@ -414,10 +414,28 @@ class TestCaaSClientContract:
         """connection= mode creates publisher and subscriber."""
         from unittest.mock import MagicMock
 
+        from synapse.adapters.rabbitmq import RabbitMQPublisher, RabbitMQSubscriber
+
         mock_connection = MagicMock()
         client = CaaSClient(connection=mock_connection)
-        assert client._publisher is not None
-        assert client._subscriber is not None
+        assert client._pubsub is not None
+        assert client._pubsub.connection is mock_connection
+        assert isinstance(client._pubsub.publisher, RabbitMQPublisher)
+        assert isinstance(client._pubsub.subscriber, RabbitMQSubscriber)
+
+    def test_stream_without_http_transport_raises(self):
+        """stream() on a pubsub-only client names the missing arguments."""
+        from unittest.mock import MagicMock
+
+        client = CaaSClient(connection=MagicMock())
+        with pytest.raises(RuntimeError, match="base_url or app"):
+            next(client.stream(agent_id="any", message="test"))
+
+    def test_request_without_pubsub_transport_raises(self):
+        """request() on an HTTP-only client names the missing argument."""
+        client = CaaSClient(base_url="http://localhost:9999")
+        with pytest.raises(RuntimeError, match="connection"):
+            client.request(agent_id="any", message="test")
 
     def test_no_response_event_raises_caas_error(self, http_app):
         """

@@ -25,7 +25,8 @@ Usage:
 
 import json
 import time
-from typing import Any, Generator
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, Generator
 
 import httpx
 from pydantic import BaseModel
@@ -35,6 +36,9 @@ from codie_as_a_service.adapters.messaging.models import (
     AgentResponse,
     RunAgentRequest,
 )
+
+if TYPE_CHECKING:
+    from synapse.adapters.rabbitmq import RabbitMQPublisher, RabbitMQSubscriber
 
 
 class ChatResponse(BaseModel):
@@ -82,6 +86,15 @@ def _parse_sse_events(text: str) -> list[tuple[str, dict[str, Any]]]:
     return events
 
 
+@dataclass(frozen=True)
+class _PubSubTransport:
+    """The three RabbitMQ objects request() needs; they exist together or not at all."""
+
+    connection: Any
+    publisher: "RabbitMQPublisher"
+    subscriber: "RabbitMQSubscriber"
+
+
 class CaaSClient:
     """Transport client for the CaaS service.
 
@@ -107,9 +120,7 @@ class CaaSClient:
         response_topic: str = "agent.responses",
     ):
         self._http_client: TestClient | httpx.Client | None = None
-        self._connection: Any | None = None
-        self._publisher: Any | None = None
-        self._subscriber: Any | None = None
+        self._pubsub: _PubSubTransport | None = None
         self._timeout = timeout
         self._request_topic = request_topic
         self._response_topic = response_topic
@@ -121,9 +132,11 @@ class CaaSClient:
         elif connection is not None:
             from synapse.adapters.rabbitmq import RabbitMQPublisher, RabbitMQSubscriber
 
-            self._connection = connection
-            self._publisher = RabbitMQPublisher(connection)
-            self._subscriber = RabbitMQSubscriber(connection)
+            self._pubsub = _PubSubTransport(
+                connection=connection,
+                publisher=RabbitMQPublisher(connection),
+                subscriber=RabbitMQSubscriber(connection),
+            )
 
     def stream(
         self,
@@ -146,7 +159,11 @@ class CaaSClient:
 
         Raises:
             CaaSError: If the server returns an error event.
+            RuntimeError: If the client was built without base_url or app.
         """
+        if self._http_client is None:
+            raise RuntimeError("stream() needs a CaaSClient built with base_url or app")
+
         request = RunAgentRequest(
             agent_id=agent_id,
             session_id=session_id,
@@ -191,7 +208,11 @@ class CaaSClient:
 
         Raises:
             CaaSError: On error status or timeout.
+            RuntimeError: If the client was built without connection.
         """
+        if self._pubsub is None:
+            raise RuntimeError("request() needs a CaaSClient built with connection")
+
         req = RunAgentRequest(
             agent_id=agent_id,
             session_id=session_id,
@@ -201,19 +222,19 @@ class CaaSClient:
 
         # Declare agent-specific response queue
         agent_response_queue = f"{self._response_topic}.{agent_id}"
-        setup_channel = self._connection.channel()
+        setup_channel = self._pubsub.connection.channel()
         setup_channel.queue_declare(queue=agent_response_queue, durable=True)
         setup_channel.close()
 
         # Publish to request topic
-        self._publisher.publish(
+        self._pubsub.publisher.publish(
             f":{self._request_topic}", req.model_dump_json().encode("utf-8")
         ).result()
 
         # Poll for response
         deadline = time.time() + timeout
         while time.time() < deadline:
-            pull_response = self._subscriber.pull(
+            pull_response = self._pubsub.subscriber.pull(
                 request={
                     "subscription": agent_response_queue,
                     "max_messages": 1,
@@ -222,7 +243,7 @@ class CaaSClient:
             )
             if pull_response.received_messages:
                 msg = pull_response.received_messages[0]
-                self._subscriber.acknowledge(
+                self._pubsub.subscriber.acknowledge(
                     request={
                         "subscription": agent_response_queue,
                         "ack_ids": [msg.ack_id],

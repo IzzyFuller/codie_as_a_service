@@ -103,11 +103,11 @@ class NiceGUITriagePresenter:
             pass
 
         # Convert markdown bold **text** to <b>text</b>
-        text = re.sub(r'\*\*(.+?)\*\*', r'<b>\1</b>', text)
+        text = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", text)
         # Convert bullet points
-        text = re.sub(r'(?m)^[•·]\s*', '• ', text)
+        text = re.sub(r"(?m)^[•·]\s*", "• ", text)
         # Convert \n to <br>
-        text = text.replace('\n', '<br>')
+        text = text.replace("\n", "<br>")
 
         return text
 

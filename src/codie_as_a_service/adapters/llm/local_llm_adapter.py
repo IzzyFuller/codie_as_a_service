@@ -11,10 +11,11 @@ import logging
 import threading
 from typing import Any
 
-from mlx_lm import generate, load
+from mlx_lm import load, stream_generate
 from mlx_lm.sample_utils import make_sampler
 from outlines import from_mlxlm
 from outlines import json_schema as outlines_json_schema
+from outlines.generator import SteerableGenerator
 from pydantic import BaseModel
 
 from codie_as_a_service.core.models import (
@@ -85,7 +86,7 @@ class LocalLLMAdapter:
         self._gpu_lock = threading.Lock()
         logger.info("Model loaded successfully")
 
-    DEFAULT_MAX_NEW_TOKENS = 2048
+    DEFAULT_MAX_NEW_TOKENS = 4096
 
     def call(
         self,
@@ -107,12 +108,15 @@ class LocalLLMAdapter:
             system_prompt: System prompt for the agent
             tools: Optional tool definitions (passed to xml_tools)
             output_model: Optional Pydantic model for structured output
-            max_new_tokens: Max tokens to generate (default: 2048)
+            max_new_tokens: Max tokens to generate (default: 4096)
             json_schema: Optional JSON Schema that generation is constrained to,
                 with arrays capped at MAX_ARRAY_ITEMS
 
         Returns:
             Validated Pydantic model when output_model is given, plain text otherwise
+
+        Raises:
+            RuntimeError: The reply was cut off at the token limit
         """
         # Convert to chat format
         chat_messages = self._prepare_messages(messages, system_prompt)
@@ -146,7 +150,7 @@ class LocalLLMAdapter:
             return output_model.model_validate_json(text)
         return text
 
-    def _generate(  # pragma: no cover
+    def _generate(
         self, prompt: str, max_tokens: int, *, json_schema: dict | None = None
     ) -> str:
         """Generate text from prompt using MLX.
@@ -154,24 +158,33 @@ class LocalLLMAdapter:
         When json_schema is provided, uses Outlines to constrain generation
         to valid JSON matching the schema.
         """
-        sampler = make_sampler(temp=0.0)
+        logits_processors = None
         if json_schema is not None:
             cache_key = json.dumps(json_schema, sort_keys=True)
             if cache_key not in self._fsm_cache:
                 self._fsm_cache[cache_key] = outlines_json_schema(json_schema)
-            return self._outlines_model(
-                prompt,
-                output_type=self._fsm_cache[cache_key],
-                max_tokens=max_tokens,
-                sampler=sampler,
+            constraint = SteerableGenerator(
+                self._outlines_model, self._fsm_cache[cache_key]
             )
-        return generate(
+            logits_processors = [constraint.logits_processor]
+
+        text = ""
+        for step in stream_generate(
             self._model,
             self._tokenizer,
-            prompt=prompt,
+            prompt,
             max_tokens=max_tokens,
-            sampler=sampler,
-        )
+            sampler=make_sampler(temp=0.0),
+            logits_processors=logits_processors,
+        ):
+            text += step.text
+        # finish_reason is set only on the last step
+        if step.finish_reason == "length":
+            raise RuntimeError(
+                "Local model reply was cut off at the token limit "
+                f"(prompt_tokens={step.prompt_tokens}, max_tokens={max_tokens})"
+            )
+        return text
 
     def _prepare_messages(
         self, messages: list[Message], system_prompt: str

@@ -125,6 +125,8 @@ Each agent needs a directory with at least these files:
 
 `output_format` is optional; pub/sub `RunAgentRequest` accepts it too. When present, a FORMAT step shapes the reply to that JSON Schema, validates it, and adds it to the response as a JSON string in `output`. Output that does not conform is an error, not a response.
 
+With `LLM_ADAPTER=local`, FORMAT's generation is also constrained to the schema, with every list capped at 12 items (or at `minItems`, if that is larger) so a small model cannot loop inside one. A local reply that reaches the 4,096-token limit is an error in any phase.
+
 Returns SSE stream:
 - `event: response` — `{"response": "...", "session_id": "...", "done": true}`, plus `"output": "<JSON string>"` when `output_format` was given
 - `event: done` — `{"usage": {...}}`

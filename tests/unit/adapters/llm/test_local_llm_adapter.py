@@ -1,8 +1,11 @@
 """Unit tests for LocalLLMAdapter's chat template, schema constraint and limits."""
 
 import copy
+import json
+from unittest.mock import MagicMock, patch
 
 import pytest
+from mlx_lm.generate import GenerationResponse
 from pydantic import BaseModel
 
 from codie_as_a_service.core.models import Message, ToolDefinition
@@ -125,3 +128,69 @@ def test_output_model_arrays_are_capped_too():
 
     constraint = adapter._generate.call_args.kwargs["json_schema"]
     assert constraint["properties"]["tags"]["maxItems"] == 12
+
+
+ADAPTER_MODULE = "codie_as_a_service.adapters.llm.local_llm_adapter"
+
+
+def generation(text: str, finish_reason: str | None) -> GenerationResponse:
+    """Build one step of an mlx-lm generation stream."""
+    return GenerationResponse(
+        text=text,
+        token=0,
+        logprobs=None,
+        from_draft=False,
+        prompt_tokens=900,
+        prompt_tps=1.0,
+        generation_tokens=4096,
+        generation_tps=1.0,
+        peak_memory=1.0,
+        finish_reason=finish_reason,
+    )
+
+
+def call_with_stream(
+    steps: list[GenerationResponse], json_schema: dict | None = None
+) -> tuple[str, MagicMock, MagicMock]:
+    """Run adapter.call() with only mlx-lm and Outlines mocked."""
+    adapter = create_local_llm_adapter()
+    del adapter._generate  # uncover the real method
+    with (
+        patch(f"{ADAPTER_MODULE}.stream_generate", return_value=iter(steps)) as stream,
+        patch(f"{ADAPTER_MODULE}.SteerableGenerator") as generator,
+    ):
+        text = adapter.call(
+            messages=[Message(role="user", content="hi")],
+            system_prompt="s",
+            json_schema=json_schema,
+        )
+    return text, stream, generator
+
+
+def test_streamed_text_is_joined_and_the_default_limit_is_4096():
+    text, stream, generator = call_with_stream(
+        [generation("hel", None), generation("lo", "stop")]
+    )
+
+    assert text == "hello"
+    assert stream.call_args.kwargs["max_tokens"] == 4096
+    assert stream.call_args.kwargs["logits_processors"] is None
+    generator.assert_not_called()
+
+
+def test_json_schema_becomes_the_logits_processor():
+    _, stream, generator = call_with_stream([generation("[]", "stop")], STRINGS)
+
+    constraint = generator.call_args.args[1]
+    assert json.loads(constraint.schema) == CAPPED_STRINGS
+    assert stream.call_args.kwargs["logits_processors"] == [
+        generator.return_value.logits_processor
+    ]
+
+
+@pytest.mark.parametrize("json_schema", [None, STRINGS])
+def test_reply_cut_off_at_the_token_limit_raises(json_schema):
+    with pytest.raises(
+        RuntimeError, match="cut off at the token limit.*max_tokens=4096"
+    ):
+        call_with_stream([generation('["cut o', "length")], json_schema)

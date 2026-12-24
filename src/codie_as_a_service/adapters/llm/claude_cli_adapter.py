@@ -39,6 +39,7 @@ class ClaudeCliAdapter:
         tools: list[ToolDefinition] = [],
         output_model: type[BaseModel] | None = None,
         max_new_tokens: int | None = None,
+        json_schema: dict[str, Any] | None = None,
     ) -> BaseModel | str:
         """
         Call Claude CLI with messages, tools, and optional structured output.
@@ -52,6 +53,7 @@ class ClaudeCliAdapter:
             tools: Optional tool definitions (handled natively by Claude Code)
             output_model: Optional Pydantic model for structured output (--json-schema)
             max_new_tokens: Ignored (Claude CLI manages token limits internally)
+            json_schema: Ignored (callers also put the schema in the prompt)
 
         Returns:
             Validated Pydantic model when output_model is given, plain text otherwise
@@ -65,11 +67,11 @@ class ClaudeCliAdapter:
         logger.debug("Prompt: %.300s", prompt)
 
         # Extract JSON schema for structured output
-        json_schema = output_model.model_json_schema() if output_model else None
+        output_schema = output_model.model_json_schema() if output_model else None
 
         # Single call — Claude Code handles tools natively
         result = self._run_claude(
-            prompt, system_prompt, json_schema=json_schema, tools=tools
+            prompt, system_prompt, json_schema=output_schema, tools=tools
         )
         logger.info("Claude CLI returned %d chars", len(result))
         logger.debug("Result: %.500s", result)

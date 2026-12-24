@@ -190,6 +190,22 @@ class TestFormatPhaseDefinition:
         assert "Write the opening section" in content
         assert "Welcome, everyone." in content
 
+    def test_hands_the_client_schema_to_the_llm_unchanged(self):
+        """
+        Given: A request with output_format
+        When: execute() is called
+        Then: The adapter receives the client's raw schema, to constrain with
+              if it can
+        """
+        phase, mock_llm = self._make_phase(
+            '{"section": "opening", "content": "Welcome, everyone."}'
+        )
+        context = self._make_context(output_format=SECTION_SCHEMA)
+
+        phase.execute(context)
+
+        assert mock_llm.call.call_args.kwargs["json_schema"] == SECTION_SCHEMA
+
     def test_raises_on_non_json_output(self):
         """
         Given: The LLM returns text that is not JSON

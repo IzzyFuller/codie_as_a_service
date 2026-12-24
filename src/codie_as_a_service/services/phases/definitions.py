@@ -61,9 +61,10 @@ class FormatPhaseDefinition:
     """Phase that shapes the response into JSON matching context.output_format.
 
     Runs only when the client requested structured output. The schema goes
-    into the prompt rather than through an adapter's native structured-output
-    feature, so every adapter behaves the same. The LLM's output is validated
-    against the client's raw JSON Schema; non-conforming output raises.
+    into the prompt for every adapter, and is also passed as json_schema:
+    LocalLLMAdapter constrains generation with it, the others ignore it.
+    Whatever the adapter, the output is validated against the client's raw
+    JSON Schema; non-conforming output raises.
     """
 
     def __init__(self, name: str, llm: LLMProtocol, system_prompt: str) -> None:
@@ -88,6 +89,7 @@ class FormatPhaseDefinition:
                 )
             ],
             system_prompt=f"{self._system_prompt}\n\n## Output schema\n{schema}",
+            json_schema=context.output_format,
         )
         output = json.loads(text_output)
         jsonschema.validate(output, context.output_format)

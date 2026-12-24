@@ -25,6 +25,40 @@ from codie_as_a_service.core.models import (
 
 logger = logging.getLogger(__name__)
 
+# Greedy decoding can repeat itself inside an open-ended list until the token
+# limit cuts the JSON off, so generation is never offered more items than this.
+MAX_ARRAY_ITEMS = 12
+
+# Keywords whose value maps names to schemas, and keywords whose value is data
+_NAMED_SCHEMAS = {"properties", "patternProperties", "$defs", "definitions"}
+_LITERALS = {"const", "default", "enum", "examples"}
+
+
+def _cap_arrays(schema: Any) -> Any:
+    """Return a copy of a JSON Schema with every array limited to MAX_ARRAY_ITEMS.
+
+    A smaller maxItems is kept, and a larger minItems raises the limit to match.
+    """
+    if isinstance(schema, list):
+        return [_cap_arrays(item) for item in schema]
+    if not isinstance(schema, dict):
+        return schema
+
+    capped: dict[str, Any] = {}
+    for key, value in schema.items():
+        if key in _LITERALS:
+            capped[key] = value
+        elif key in _NAMED_SCHEMAS:
+            capped[key] = {name: _cap_arrays(sub) for name, sub in value.items()}
+        else:
+            capped[key] = _cap_arrays(value)
+
+    types = schema.get("type")
+    if types == "array" or (isinstance(types, list) and "array" in types):
+        limit = max(MAX_ARRAY_ITEMS, schema.get("minItems", 0))
+        capped["maxItems"] = min(limit, schema.get("maxItems", limit))
+    return capped
+
 
 class LocalLLMAdapter:
     """
@@ -60,6 +94,7 @@ class LocalLLMAdapter:
         tools: list[ToolDefinition] = [],
         output_model: type[BaseModel] | None = None,
         max_new_tokens: int | None = None,
+        json_schema: dict[str, Any] | None = None,
     ) -> BaseModel | str:
         """
         Call local LLM using MLX.
@@ -73,6 +108,8 @@ class LocalLLMAdapter:
             tools: Optional tool definitions (passed to xml_tools)
             output_model: Optional Pydantic model for structured output
             max_new_tokens: Max tokens to generate (default: 2048)
+            json_schema: Optional JSON Schema that generation is constrained to,
+                with arrays capped at MAX_ARRAY_ITEMS
 
         Returns:
             Validated Pydantic model when output_model is given, plain text otherwise
@@ -95,12 +132,14 @@ class LocalLLMAdapter:
         effective_max_tokens = max_new_tokens or self.DEFAULT_MAX_NEW_TOKENS
         logger.info("Generating (max_new_tokens=%d)", effective_max_tokens)
 
-        json_schema = output_model.model_json_schema() if output_model else None
+        if output_model is not None:
+            json_schema = output_model.model_json_schema()
+        constraint = _cap_arrays(json_schema)
 
         # Single call — _generate handles tool loop internally in production
         # Lock serializes GPU access; Metal command buffers aren't thread-safe
         with self._gpu_lock:
-            text = self._generate(prompt, effective_max_tokens, json_schema=json_schema)
+            text = self._generate(prompt, effective_max_tokens, json_schema=constraint)
 
         # Return validated model or plain text
         if output_model is not None:

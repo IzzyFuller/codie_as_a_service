@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from pydantic import BaseModel
 
@@ -67,6 +67,7 @@ class LLMProtocol(Protocol):
         tools: list["ToolDefinition"] = [],
         output_model: type[BaseModel] | None = None,
         max_new_tokens: int | None = None,
+        json_schema: dict[str, Any] | None = None,
     ) -> BaseModel | str:
         """
         Call the LLM with messages and optional tools.
@@ -77,6 +78,9 @@ class LLMProtocol(Protocol):
             tools: Optional list of tool definitions
             output_model: Optional Pydantic model for structured output
             max_new_tokens: Optional max tokens to generate (adapter-specific)
+            json_schema: Optional JSON Schema the text reply should conform to.
+                Adapters that can constrain generation enforce it; the rest
+                ignore it, so callers must also prompt for it and validate.
 
         Returns:
             Validated Pydantic model when output_model is given, plain text otherwise

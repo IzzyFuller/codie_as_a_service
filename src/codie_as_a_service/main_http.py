@@ -3,7 +3,7 @@
 import json
 import logging
 import os
-from typing import Generator
+from typing import Any, Generator
 
 import uvicorn
 from dotenv import load_dotenv
@@ -11,8 +11,6 @@ from fastapi import FastAPI
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from codie_as_a_service.adapters.llm.claude_cli_adapter import ClaudeCliAdapter
-from codie_as_a_service.adapters.llm.local_llm_adapter import LocalLLMAdapter
 from codie_as_a_service.adapters.prompts.file_adapter import FilePromptAdapter
 from codie_as_a_service.adapters.storage.local_adapter import LocalMemoryAdapter
 from codie_as_a_service.core.models import ToolDefinition
@@ -24,6 +22,7 @@ from codie_as_a_service.core.protocols import (
 from codie_as_a_service.services.agent.react_orchestrator import ReActOrchestrator
 from codie_as_a_service.services.memory.memory_service import MemoryService
 from codie_as_a_service.services.wiring import (
+    build_llm_adapter,
     build_orchestrator_phases,
     get_mcp_tool_definitions,
     get_memory_tool_definitions,
@@ -43,6 +42,7 @@ class ChatRequest(BaseModel):
     agent_id: str
     session_id: str | None = None
     message: str
+    output_format: dict[str, Any] | None = None
 
 
 def create_app(
@@ -75,7 +75,7 @@ def create_app(
 
         # Build orchestrator — each phase owns its execution
         phases, post_phases = build_orchestrator_phases(
-            phase_names=["hydrate", "process"],
+            phase_names=["hydrate", "process", "format"],
             prompt_adapter=prompt_adapter,
             tools=tools,
             llm=llm_adapter,
@@ -91,6 +91,7 @@ def create_app(
         agent_id: str,
         session_id: str | None,
         message: str,
+        output_format: dict[str, Any] | None,
     ) -> Generator[str, None, None]:
         """Generate SSE events for chat response."""
         try:
@@ -99,10 +100,15 @@ def create_app(
                 session_id=session_id,
                 agent_id=agent_id,
                 instruction=message,
+                output_format=output_format,
             )
 
-            # Emit structured response
-            yield f"event: response\ndata: {json.dumps(result.model_dump(include={'response', 'session_id', 'done'}))}\n\n"
+            # Emit structured response ("output" only when output_format was given)
+            response_data = result.model_dump(
+                include={"response", "output", "session_id", "done"},
+                exclude_none=True,
+            )
+            yield f"event: response\ndata: {json.dumps(response_data)}\n\n"
 
             # Emit done event
             yield f"event: done\ndata: {json.dumps({'usage': {'input_tokens': 0, 'output_tokens': 0}})}\n\n"
@@ -131,6 +137,7 @@ def create_app(
                 request.agent_id,
                 request.session_id,
                 request.message,
+                request.output_format,
             ),
             media_type="text/event-stream",
         )
@@ -159,21 +166,7 @@ def main() -> None:
         ),
     )
 
-    # Initialize LLM adapter based on type
-    if llm_adapter_type == "anthropic":
-        from codie_as_a_service.adapters.llm.anthropic_adapter import (
-            AnthropicAPIAdapter,
-        )
-
-        api_key = os.environ["ANTHROPIC_API_KEY"]
-        model = os.environ.get("ANTHROPIC_MODEL", "claude-sonnet-4-20250514")
-        llm_adapter: LLMProtocol = AnthropicAPIAdapter(api_key=api_key, model=model)
-    elif llm_adapter_type == "claude_cli":
-        llm_adapter = ClaudeCliAdapter()
-    else:
-        model_name = os.environ.get("MODEL_NAME")
-        device = os.environ.get("DEVICE", "mps")
-        llm_adapter = LocalLLMAdapter(model_name=model_name, device=device)
+    llm_adapter = build_llm_adapter(llm_adapter_type)
 
     prompt_adapter = FilePromptAdapter(prompts_dir=prompts_dir)
 

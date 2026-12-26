@@ -17,6 +17,7 @@ from codie_as_a_service.api.client import CaaSClient
 from synapse.adapters.rabbitmq import RabbitMQPublisher, RabbitMQSubscriber
 
 from codie_as_a_service.adapters.llm.anthropic_adapter import AnthropicAPIAdapter
+from codie_as_a_service.adapters.llm.subq_adapter import SubQAdapter
 from codie_as_a_service.adapters.llm.claude_cli_adapter import ClaudeCliAdapter
 from codie_as_a_service.adapters.llm.local_llm_adapter import LocalLLMAdapter
 from codie_as_a_service.adapters.prompts.file_adapter import FilePromptAdapter
@@ -86,6 +87,8 @@ def get_llm_mock(llm_adapter) -> MagicMock:
         return llm_adapter._run_claude
     if isinstance(llm_adapter, AnthropicAPIAdapter):
         return llm_adapter._create_message
+    if isinstance(llm_adapter, SubQAdapter):
+        return llm_adapter._create_completion
     return llm_adapter._generate
 
 
@@ -101,6 +104,25 @@ def _port_is_reachable(host: str, port: int) -> bool:
             return True
     except OSError:
         return False
+
+
+def _wait_for_rabbitmq(host: str, port: int, timeout: float = 60.0) -> None:
+    """Block until the broker completes an AMQP handshake.
+
+    An open port is not enough: Docker accepts connections on a published port
+    before the broker inside the container is listening.
+    """
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            pika.BlockingConnection(
+                pika.ConnectionParameters(host=host, port=port)
+            ).close()
+            return
+        except (pika.exceptions.AMQPError, OSError):
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.5)
 
 
 @pytest.fixture(scope="session")
@@ -124,8 +146,8 @@ def rabbitmq_broker():
             check=True,
             capture_output=True,
         )
-        time.sleep(10)
         started_container = True
+        _wait_for_rabbitmq("localhost", RABBITMQ_PORT)
 
     yield
 
@@ -294,12 +316,22 @@ def create_anthropic_adapter():
     return adapter
 
 
+def create_subq_adapter():
+    """Create SubQAdapter with mocked _create_completion method."""
+    with patch("codie_as_a_service.adapters.llm.subq_adapter.openai"):
+        adapter = SubQAdapter(api_key="test-key")
+
+    adapter._create_completion = MagicMock(return_value="I'm ready to help you.")
+    return adapter
+
+
 @pytest.fixture(
     scope="function",
     params=[
         pytest.param("local", id="local"),
         pytest.param("claude_cli", id="claude_cli"),
         pytest.param("anthropic", id="anthropic"),
+        pytest.param("subq", id="subq"),
     ],
 )
 def llm_adapter_type(request):
@@ -319,6 +351,8 @@ def llm_adapter(llm_adapter_type):
         return create_claude_cli_adapter()
     elif llm_adapter_type == "anthropic":
         return create_anthropic_adapter()
+    elif llm_adapter_type == "subq":
+        return create_subq_adapter()
     else:
         raise ValueError(f"Unknown LLM adapter type: {llm_adapter_type}")
 
@@ -357,7 +391,7 @@ def agent_app(
 
     tools = get_memory_tool_definitions()
     phases, post_phases = build_orchestrator_phases(
-        phase_names=["hydrate", "process"],
+        phase_names=["hydrate", "process", "format"],
         prompt_adapter=file_prompt_adapter,
         tools=tools,
         llm=pubsub_llm_adapter,
@@ -424,6 +458,9 @@ def file_prompt_adapter():
             "You are a processing agent. Execute the instruction using available tools. "
             "Return your response as plain text."
         ),
+        "orchestrator_format.txt": (
+            "You are a formatting agent. Format the response into the output schema."
+        ),
     }
 
     # Write test prompt files
@@ -448,13 +485,14 @@ def file_prompt_adapter():
 def orchestrator(memory_service, llm_adapter, file_prompt_adapter):
     """Build a process-only orchestrator for HTTP E2E tests.
 
-    Uses only PROCESS phase (1 LLM call) + SYNTHESIZE post-phase.
+    Uses only PROCESS phase (1 LLM call) + FORMAT and SYNTHESIZE post-phases.
+    FORMAT adds a second LLM call only when the request has output_format.
     Most tests only need to verify the HTTP flow, response shape,
     and persistence — not multi-phase pipeline behavior.
     """
     tools = get_memory_tool_definitions()
     phases, post_phases = build_orchestrator_phases(
-        phase_names=["process"],
+        phase_names=["process", "format"],
         prompt_adapter=file_prompt_adapter,
         tools=tools,
         llm=llm_adapter,

@@ -11,10 +11,11 @@ import logging
 import threading
 from typing import Any
 
-from mlx_lm import generate, load
+from mlx_lm import load, stream_generate
 from mlx_lm.sample_utils import make_sampler
 from outlines import from_mlxlm
 from outlines import json_schema as outlines_json_schema
+from outlines.generator import SteerableGenerator
 from pydantic import BaseModel
 
 from codie_as_a_service.core.models import (
@@ -24,6 +25,40 @@ from codie_as_a_service.core.models import (
 
 
 logger = logging.getLogger(__name__)
+
+# Greedy decoding can repeat itself inside an open-ended list until the token
+# limit cuts the JSON off, so generation is never offered more items than this.
+MAX_ARRAY_ITEMS = 12
+
+# Keywords whose value maps names to schemas, and keywords whose value is data
+_NAMED_SCHEMAS = {"properties", "patternProperties", "$defs", "definitions"}
+_LITERALS = {"const", "default", "enum", "examples"}
+
+
+def _cap_arrays(schema: Any) -> Any:
+    """Return a copy of a JSON Schema with every array limited to MAX_ARRAY_ITEMS.
+
+    A smaller maxItems is kept, and a larger minItems raises the limit to match.
+    """
+    if isinstance(schema, list):
+        return [_cap_arrays(item) for item in schema]
+    if not isinstance(schema, dict):
+        return schema
+
+    capped: dict[str, Any] = {}
+    for key, value in schema.items():
+        if key in _LITERALS:
+            capped[key] = value
+        elif key in _NAMED_SCHEMAS:
+            capped[key] = {name: _cap_arrays(sub) for name, sub in value.items()}
+        else:
+            capped[key] = _cap_arrays(value)
+
+    types = schema.get("type")
+    if types == "array" or (isinstance(types, list) and "array" in types):
+        limit = max(MAX_ARRAY_ITEMS, schema.get("minItems", 0))
+        capped["maxItems"] = min(limit, schema.get("maxItems", limit))
+    return capped
 
 
 class LocalLLMAdapter:
@@ -51,7 +86,7 @@ class LocalLLMAdapter:
         self._gpu_lock = threading.Lock()
         logger.info("Model loaded successfully")
 
-    DEFAULT_MAX_NEW_TOKENS = 2048
+    DEFAULT_MAX_NEW_TOKENS = 4096
 
     def call(
         self,
@@ -60,6 +95,7 @@ class LocalLLMAdapter:
         tools: list[ToolDefinition] = [],
         output_model: type[BaseModel] | None = None,
         max_new_tokens: int | None = None,
+        json_schema: dict[str, Any] | None = None,
     ) -> BaseModel | str:
         """
         Call local LLM using MLX.
@@ -72,10 +108,15 @@ class LocalLLMAdapter:
             system_prompt: System prompt for the agent
             tools: Optional tool definitions (passed to xml_tools)
             output_model: Optional Pydantic model for structured output
-            max_new_tokens: Max tokens to generate (default: 2048)
+            max_new_tokens: Max tokens to generate (default: 4096)
+            json_schema: Optional JSON Schema that generation is constrained to,
+                with arrays capped at MAX_ARRAY_ITEMS
 
         Returns:
             Validated Pydantic model when output_model is given, plain text otherwise
+
+        Raises:
+            RuntimeError: The reply was cut off at the token limit
         """
         # Convert to chat format
         chat_messages = self._prepare_messages(messages, system_prompt)
@@ -95,19 +136,21 @@ class LocalLLMAdapter:
         effective_max_tokens = max_new_tokens or self.DEFAULT_MAX_NEW_TOKENS
         logger.info("Generating (max_new_tokens=%d)", effective_max_tokens)
 
-        json_schema = output_model.model_json_schema() if output_model else None
+        if output_model is not None:
+            json_schema = output_model.model_json_schema()
+        constraint = _cap_arrays(json_schema)
 
         # Single call — _generate handles tool loop internally in production
         # Lock serializes GPU access; Metal command buffers aren't thread-safe
         with self._gpu_lock:
-            text = self._generate(prompt, effective_max_tokens, json_schema=json_schema)
+            text = self._generate(prompt, effective_max_tokens, json_schema=constraint)
 
         # Return validated model or plain text
         if output_model is not None:
             return output_model.model_validate_json(text)
         return text
 
-    def _generate(  # pragma: no cover
+    def _generate(
         self, prompt: str, max_tokens: int, *, json_schema: dict | None = None
     ) -> str:
         """Generate text from prompt using MLX.
@@ -115,24 +158,33 @@ class LocalLLMAdapter:
         When json_schema is provided, uses Outlines to constrain generation
         to valid JSON matching the schema.
         """
-        sampler = make_sampler(temp=0.0)
+        logits_processors = None
         if json_schema is not None:
             cache_key = json.dumps(json_schema, sort_keys=True)
             if cache_key not in self._fsm_cache:
                 self._fsm_cache[cache_key] = outlines_json_schema(json_schema)
-            return self._outlines_model(
-                prompt,
-                output_type=self._fsm_cache[cache_key],
-                max_tokens=max_tokens,
-                sampler=sampler,
+            constraint = SteerableGenerator(
+                self._outlines_model, self._fsm_cache[cache_key]
             )
-        return generate(
+            logits_processors = [constraint.logits_processor]
+
+        text = ""
+        for step in stream_generate(
             self._model,
             self._tokenizer,
-            prompt=prompt,
+            prompt,
             max_tokens=max_tokens,
-            sampler=sampler,
-        )
+            sampler=make_sampler(temp=0.0),
+            logits_processors=logits_processors,
+        ):
+            text += step.text
+        # finish_reason is set only on the last step
+        if step.finish_reason == "length":
+            raise RuntimeError(
+                "Local model reply was cut off at the token limit "
+                f"(prompt_tokens={step.prompt_tokens}, max_tokens={max_tokens})"
+            )
+        return text
 
     def _prepare_messages(
         self, messages: list[Message], system_prompt: str

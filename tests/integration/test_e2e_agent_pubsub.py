@@ -9,6 +9,7 @@ Tests describe the system from a CLIENT perspective using CaaSClient:
 Tests configure mock LLM responses inline and use caas_pubsub_client directly.
 """
 
+import json
 import time
 
 import pytest
@@ -47,6 +48,86 @@ class TestE2EAgentPubSub:
         assert isinstance(response, ChatResponse)
         assert response.response == "I'm ready to help you."
         assert response.done is True
+        assert "output" not in response.raw_data
+
+        mock.side_effect = None
+        mock.return_value = "I'm ready to help you."
+
+    def test_structured_output_returns_schema_conforming_json_string(
+        self, pubsub_memory_service, pubsub_llm_adapter, agent_app, caas_pubsub_client
+    ):
+        """
+        Given: Client sends request with output_format JSON schema
+        When: Agent processes the request
+        Then: raw_data["output"] is a JSON string conforming to the schema,
+              alongside the plain-text response
+
+        This is the executive_functioning contract: output_format flows
+        from RunAgentRequest through FORMAT into response_data.output.
+        """
+        agent_id, session_id = setup_agent_memory(pubsub_memory_service)
+
+        output_schema = {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string"},
+                "age": {"type": "integer"},
+            },
+            "required": ["name", "age"],
+        }
+
+        # 3 LLM calls: HYDRATE → PROCESS → FORMAT
+        mock = get_llm_mock(pubsub_llm_adapter)
+        mock.side_effect = [
+            "Identity summary for structured output test.",
+            "Jane is 30 years old.",
+            json.dumps({"name": "Jane", "age": 30}),
+        ]
+
+        response = caas_pubsub_client.request(
+            agent_id=agent_id,
+            session_id=session_id,
+            message="Extract person info: Jane is 30 years old",
+            output_format=output_schema,
+        )
+
+        assert json.loads(response.raw_data["output"]) == {"name": "Jane", "age": 30}
+        assert response.response == "Jane is 30 years old."
+        assert response.done is True
+
+        mock.side_effect = None
+        mock.return_value = "I'm ready to help you."
+
+    def test_structured_output_violating_schema_returns_error(
+        self, pubsub_memory_service, pubsub_llm_adapter, agent_app, caas_pubsub_client
+    ):
+        """
+        Given: Client sends request with output_format JSON schema
+        When: FORMAT produces JSON that does not conform to it
+        Then: CaaSError is raised (status "error"), bad JSON is not passed through
+        """
+        agent_id, session_id = setup_agent_memory(pubsub_memory_service)
+
+        output_schema = {
+            "type": "object",
+            "properties": {"age": {"type": "integer"}},
+            "required": ["age"],
+        }
+
+        mock = get_llm_mock(pubsub_llm_adapter)
+        mock.side_effect = [
+            "Identity summary.",
+            "Jane is thirty.",
+            json.dumps({"age": "thirty"}),
+        ]
+
+        with pytest.raises(CaaSError, match="thirty"):
+            caas_pubsub_client.request(
+                agent_id=agent_id,
+                session_id=session_id,
+                message="How old is Jane?",
+                output_format=output_schema,
+            )
 
         mock.side_effect = None
         mock.return_value = "I'm ready to help you."

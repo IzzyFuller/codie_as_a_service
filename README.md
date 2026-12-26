@@ -80,7 +80,9 @@ STORAGE_DIR=./data/agents \
 |----------|---------|-------------|
 | `STORAGE_DIR` | `./data/agents` | Agent memory root directory |
 | `STORAGE_PATH_TEMPLATE` | `agents/{agent_id}` | Path template within storage dir |
-| `LLM_ADAPTER` | `claude_cli` | `claude_cli` or `local` |
+| `LLM_ADAPTER` | `claude_cli` | `claude_cli`, `local`, `anthropic` or `subq` |
+| `SUBQ_API_KEY` | — | SubQ API key (required when `subq`) |
+| `SUBQ_MODEL` | `subq-savant-latest` | SubQ Savant model (when `subq`) |
 | `MODEL_NAME` | — | HuggingFace model ID (required when `local`) |
 | `DEVICE` | `mps` | `mps`, `cuda`, or `cpu` (when `local`) |
 | `PROMPTS_DIR` | `./prompts` | Directory containing prompt files |
@@ -116,12 +118,17 @@ Each agent needs a directory with at least these files:
 {
   "agent_id": "demo-user",
   "session_id": "unique-session-id",
-  "message": "Hello, who are you?"
+  "message": "Hello, who are you?",
+  "output_format": {"type": "object", "properties": {"...": {}}}
 }
 ```
 
+`output_format` is optional; pub/sub `RunAgentRequest` accepts it too. When present, a FORMAT step shapes the reply to that JSON Schema, validates it, and adds it to the response as a JSON string in `output`. Output that does not conform is an error, not a response.
+
+With `LLM_ADAPTER=local`, FORMAT's generation is also constrained to the schema, with every list capped at 12 items (or at `minItems`, if that is larger) so a small model cannot loop inside one. A local reply that reaches the 4,096-token limit is an error in any phase.
+
 Returns SSE stream:
-- `event: response` — `{"output": "...", "session_id": "...", "done": true}`
+- `event: response` — `{"response": "...", "session_id": "...", "done": true}`, plus `"output": "<JSON string>"` when `output_format` was given
 - `event: done` — `{"usage": {...}}`
 - `event: error` — `{"message": "..."}`
 

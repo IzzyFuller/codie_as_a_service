@@ -50,6 +50,7 @@ class AnthropicAPIAdapter:
         tools: list[ToolDefinition] | None = None,
         output_model: type[BaseModel] | None = None,
         max_new_tokens: int | None = None,
+        json_schema: dict[str, Any] | None = None,
     ) -> BaseModel | str:
         """
         Call Anthropic Messages API with messages and optional structured output.
@@ -60,6 +61,7 @@ class AnthropicAPIAdapter:
             tools: Optional tool definitions (converted to Anthropic format)
             output_model: Optional Pydantic model for structured output
             max_new_tokens: Max tokens to generate (default: 4096)
+            json_schema: Ignored (callers also put the schema in the prompt)
 
         Returns:
             Validated Pydantic model when output_model is given, plain text otherwise

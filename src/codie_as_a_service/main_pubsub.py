@@ -15,16 +15,15 @@ from synapse.consumer.message_consumer import MessageConsumer
 from synapse.protocols.publisher import PubSubPublisher
 from synapse.protocols.subscriber import PubSubSubscriber
 
-from codie_as_a_service.adapters.llm.claude_cli_adapter import ClaudeCliAdapter
-from codie_as_a_service.adapters.llm.local_llm_adapter import LocalLLMAdapter
 from codie_as_a_service.adapters.messaging.models import RunAgentRequest
 from codie_as_a_service.adapters.messaging.pubsub_handler import AgentMessageHandler
 from codie_as_a_service.adapters.prompts.file_adapter import FilePromptAdapter
 from codie_as_a_service.adapters.storage.local_adapter import LocalMemoryAdapter
-from codie_as_a_service.core.protocols import LLMProtocol, MemoryProtocol
+from codie_as_a_service.core.protocols import MemoryProtocol
 from codie_as_a_service.services.agent.react_orchestrator import ReActOrchestrator
 from codie_as_a_service.services.memory.memory_service import MemoryService
 from codie_as_a_service.services.wiring import (
+    build_llm_adapter,
     build_orchestrator_phases,
     get_memory_tool_definitions,
 )
@@ -142,15 +141,7 @@ def main() -> None:
     storage_dir = os.environ["STORAGE_DIR"]
     storage_adapter: MemoryProtocol = LocalMemoryAdapter(base_dir=storage_dir)
 
-    # Initialize LLM adapter based on type
-    if llm_adapter_type == "claude_cli":
-        llm_adapter: LLMProtocol = ClaudeCliAdapter()
-    elif llm_adapter_type == "local":
-        model_name = os.environ["MODEL_NAME"]
-        device = os.environ.get("DEVICE", "mps")
-        llm_adapter = LocalLLMAdapter(model_name=model_name, device=device)
-    else:
-        raise ValueError(f"Unknown LLM_ADAPTER: {llm_adapter_type}")
+    llm_adapter = build_llm_adapter(llm_adapter_type)
 
     prompt_adapter = FilePromptAdapter(prompts_dir=prompts_dir)
 

@@ -136,10 +136,12 @@ def create_lucea_app(
                 loop = asyncio.get_event_loop()
                 responses = await loop.run_in_executor(
                     None,
-                    lambda: list(caas_client.stream(
-                        agent_id="nurse-sarah",
-                        message=message,
-                    )),
+                    lambda: list(
+                        caas_client.stream(
+                            agent_id="nurse-sarah",
+                            message=message,
+                        )
+                    ),
                 )
                 for response in responses:
                     if response.done:

@@ -41,9 +41,11 @@ class AgentMessageHandler:
                 session_id=request.session_id,
                 agent_id=request.agent_id,
                 instruction=request.message,
+                output_format=request.output_format,
             )
             response_data = result.model_dump(
-                include={"response", "session_id", "done"}
+                include={"response", "output", "session_id", "done"},
+                exclude_none=True,
             )
             status = "success"
 

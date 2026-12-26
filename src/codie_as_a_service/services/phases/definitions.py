@@ -1,6 +1,9 @@
 """Phase definitions for the orchestration pipeline."""
 
+import json
 import logging
+
+import jsonschema
 
 from codie_as_a_service.core.models import Message, ToolDefinition
 from codie_as_a_service.core.phase_models import (
@@ -52,6 +55,46 @@ class TextLLMPhaseDefinition:
             max_new_tokens=self._max_new_tokens,
         )
         self._output_schema(text_output=text_output).to_session_context(context)
+
+
+class FormatPhaseDefinition:
+    """Phase that shapes the response into JSON matching context.output_format.
+
+    Runs only when the client requested structured output. The schema goes
+    into the prompt for every adapter, and is also passed as json_schema:
+    LocalLLMAdapter constrains generation with it, the others ignore it.
+    Whatever the adapter, the output is validated against the client's raw
+    JSON Schema; non-conforming output raises.
+    """
+
+    def __init__(self, name: str, llm: LLMProtocol, system_prompt: str) -> None:
+        self.name = name
+        self._llm = llm
+        self._system_prompt = system_prompt
+
+    def execute(self, context: SessionContext) -> None:
+        """Call LLM with the schema, validate its JSON, write it to context.output."""
+        if context.output_format is None:
+            return
+        logger.info("Phase %s starting (iteration %d)", self.name, context.iteration)
+        schema = json.dumps(context.output_format)
+        text_output = self._llm.call(
+            messages=[
+                Message(
+                    role="user",
+                    content=(
+                        f"Instruction:\n{context.instruction}\n\n"
+                        f"Response:\n{context.response}"
+                    ),
+                )
+            ],
+            system_prompt=f"{self._system_prompt}\n\n## Output schema\n{schema}",
+            json_schema=context.output_format,
+        )
+        output = json.loads(text_output)
+        jsonschema.validate(output, context.output_format)
+        context.output = json.dumps(output)
+        context.conversation_history.append(f"FORMAT: {context.output}")
 
 
 class SynthesizePhaseDefinition:
